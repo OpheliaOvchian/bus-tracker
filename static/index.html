@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="hy">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KapanBus</title>
+  <link rel="icon" href="https://cdn-icons-png.flaticon.com/512/2972/2972217.png" />
+  <style>
+    * { box-sizing: border-box; font-family: "Segoe UI", sans-serif; }
+    body { margin: 0; background: #f5f7fb; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+
+    /* HEADER */
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: white;
+      padding: 10px 20px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    .logo { display: flex; align-items: center; gap: 10px; }
+    .logo img { width: 32px; }
+    .logo h1 { color: #007bff; margin: 0; font-size: 20px; font-weight: 700; }
+    .logo small { color: #777; font-size: 13px; }
+
+    .dropdown { display: flex; align-items: center; gap: 10px; }
+    .dropdown label { font-size: 14px; font-weight: 600; }
+    .dropdown select {
+      padding: 6px 10px;
+      border-radius: 6px;
+      border: 1px solid #ccc;
+      font-size: 14px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    /* LAYOUT */
+    main { flex: 1; display: flex; overflow: hidden; }
+    #map { flex: 2.5; position: relative; }
+
+    aside {
+      width: 340px;
+      background: white;
+      padding: 15px;
+      box-shadow: -2px 0 5px rgba(0,0,0,0.1);
+      overflow-y: auto;
+    }
+    aside h2 {
+      font-size: 16px;
+      margin-top: 0;
+      border-bottom: 1px solid #eee;
+      padding-bottom: 5px;
+    }
+
+    .bus-card {
+      background: #f9fbff;
+      border: 1px solid #e0e6f0;
+      border-radius: 10px;
+      padding: 10px;
+      margin-bottom: 15px;
+    }
+
+    .info-line {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 6px 0;
+      font-size: 14px;
+    }
+
+    /* Legend */
+    .legend {
+      position: absolute;
+      bottom: 20px;
+      left: 10px;
+      background: white;
+      padding: 8px 10px;
+      border-radius: 8px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+    }
+    .legend div { display: flex; align-items: center; font-size: 13px; margin: 3px 0; }
+    .dot { width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; }
+    .low { background: #4CAF50; } .medium { background: #FFC107; } .high { background: #F44336; }
+
+    /* Stops list */
+    #stopsList li {
+      cursor: pointer;
+      padding: 6px;
+      margin-bottom: 5px;
+      border-radius: 6px;
+      transition: 0.2s;
+      list-style-type: none;
+    }
+    #stopsList li:hover {
+      background: #e7f1ff;
+      color: #007bff;
+    }
+  </style>
+</head>
+
+<body>
+  <!-- HEADER -->
+  <header>
+    <div class="logo">
+      <img src="https://cdn-icons-png.flaticon.com/512/2972/2972217.png" alt="bus logo" />
+      <div>
+        <h1>KapanBus</h1>
+        <small>Real-time tracking</small>
+      </div>
+    </div>
+
+    <div class="dropdown">
+      <label for="routeSelect">Choose your bus:</label>
+      <select id="routeSelect">
+        <option value="" disabled selected>Select bus</option>
+        <option value="1">Bus №6</option>
+        <option value="2">Bus №15</option>
+        <option value="3">Bus №5</option>
+        <option value="4">Bus №7</option>
+      </select>
+    </div>
+  </header>
+
+  <!-- MAIN -->
+  <main>
+    <div id="map"></div>
+
+    <aside>
+      <h2>Schedule Info</h2>
+      <div id="scheduleInfo" class="bus-card"></div>
+
+      <h2>Nearby Stops</h2>
+      <ul id="stopsList"></ul>
+    </aside>
+  </main>
+
+  <script>
+    const BACKEND_URL = "http://127.0.0.1:8000";
+    let map, routeLine;
+    const stopMarkers = [];
+
+    const fmt = (t) => (typeof t === "string" ? t.slice(0,5) : t);
+    const el = (id) => document.getElementById(id);
+
+    async function loadYandexMap() {
+      const res = await fetch(`${BACKEND_URL}/config`);
+      const { YANDEX_API_KEY } = await res.json();
+      const s = document.createElement("script");
+      s.src = `https://api-maps.yandex.com/2.1/?lang=en_RU&apikey=${YANDEX_API_KEY}`;
+      s.onload = () => ymaps.ready(init);
+      document.head.appendChild(s);
+    }
+
+    async function init() {
+      map = new ymaps.Map("map", {
+        center: [39.2019, 46.4128],
+        zoom: 13,
+        controls: ["zoomControl", "trafficControl"]
+      });
+
+      const legend = document.createElement("div");
+      legend.className = "legend";
+      legend.innerHTML = `
+        <strong>Legend</strong>
+        <div><span class="dot low"></span>Low Capacity</div>
+        <div><span class="dot medium"></span>Medium Capacity</div>
+        <div><span class="dot high"></span>High Capacity</div>`;
+      map.container.getElement().appendChild(legend);
+
+      el("routeSelect").addEventListener("change", (e) => {
+        const routeId = e.target.value;
+        showRoute(routeId);
+        showSchedule(routeId);
+      });
+    }
+
+    // ✅ ROUTE + STOPS
+    async function showRoute(routeId) {
+      try {
+        const res = await fetch(`${BACKEND_URL}/routes/${routeId}/path`);
+        if (!res.ok) throw new Error(`/routes/${routeId}/path -> ${res.status}`);
+        const stops = await res.json();
+        const coords = stops.map(s => [s.lat, s.lon]);
+
+        // Clear previous
+        if (routeLine) map.geoObjects.remove(routeLine);
+        stopMarkers.forEach(m => map.geoObjects.remove(m));
+        stopMarkers.length = 0;
+
+        // Draw line
+        routeLine = new ymaps.Polyline(coords, {}, { strokeColor: "#007bff", strokeWidth: 4, strokeOpacity: 0.85 });
+        map.geoObjects.add(routeLine);
+
+        // Create stop list
+        const ul = el("stopsList");
+        ul.innerHTML = "";
+        stops.forEach((s, i) => {
+          const pm = new ymaps.Placemark(
+            [s.lat, s.lon],
+            { balloonContent: s.name },
+            { preset: "islands#blueCircleDotIcon" }
+          );
+          map.geoObjects.add(pm);
+          stopMarkers.push(pm);
+
+          // clickable list item
+          const li = document.createElement("li");
+          li.textContent = s.name;
+          li.addEventListener("click", () => {
+            map.setCenter([s.lat, s.lon], 16);
+            pm.balloon.open();
+          });
+          ul.appendChild(li);
+        });
+
+        if (coords.length) map.setBounds(routeLine.geometry.getBounds(), { checkZoomRange: true });
+
+      } catch (e) {
+        console.error("route error:", e);
+      }
+    }
+
+    // ✅ Schedule Info
+    async function showSchedule(routeId) {
+      const box = el("scheduleInfo");
+      try {
+        const res = await fetch(`${BACKEND_URL}/routes/${routeId}/timetable`);
+        if (!res.ok) throw new Error(`/routes/${routeId}/timetable -> ${res.status}`);
+        const data = await res.json();
+
+        const stops = Array.isArray(data?.stops) ? data.stops : [];
+        const withSched = stops.filter(s => Array.isArray(s.schedule) && s.schedule.length);
+
+        if (!withSched.length) {
+          box.innerHTML = "No schedule available for this route.";
+          return;
+        }
+
+        const first = withSched[0];
+        const last  = withSched[withSched.length - 1];
+        const sFirst = first.schedule[0];
+        const sLast  = last.schedule[last.schedule.length - 1];
+
+        let startName = first.stop_name;
+        let endName = last.stop_name;
+        if (routeId == 2) {
+          startName = "Karapet lake";
+          endName = "Kindergarten № 5";
+        }
+
+        box.innerHTML = `
+          <div class="info-line">🚏 <b>${startName}</b> → <b>${endName}</b></div>
+          <div class="info-line">🕓 Start: ${fmt(sFirst.start_time)}</div>
+          <div class="info-line">🕕 End: ${fmt(sLast.end_time)}</div>
+          <div class="info-line">⏱ Interval: ${sFirst.interval_minutes} min</div>
+        `;
+      } catch (e) {
+        console.error("timetable error:", e);
+        box.innerHTML = "Schedule load failed.";
+      }
+    }
+
+    loadYandexMap();
+  </script>
+</body>
+</html>
